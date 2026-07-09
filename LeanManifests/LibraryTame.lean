@@ -97,7 +97,7 @@ where
       let visited := visited.insert n
       match env.find? n with
       | none => visited
-      | some info => info.getUsedConstantsAsSet.fold go visited
+      | some info => info.getUsedConstantsAsSet.toList.foldl go visited
 
 /-- Standard Lean axioms that every project relies on. -/
 private def standardAxioms : NameSet :=

@@ -55,7 +55,7 @@ partial def String.containsSubstr (s pat : String) : Bool :=
     let sSz := s.utf8ByteSize
     let rec go (i : Nat) : Bool :=
       if i + patSz > sSz then false
-      else if s.substrEq ⟨i⟩ pat 0 patSz then true
+      else if String.Pos.Raw.substrEq s ⟨i⟩ pat 0 patSz then true
       else go (i + 1)
     go 0
 
@@ -140,7 +140,7 @@ def sourceLocation (env : Environment) (n : Name)
   -- Replace .olean with .lean and try the source location.
   let leanStr :=
     if oleanStr.endsWith ".olean" then
-      oleanStr.dropRight 6 ++ ".lean"
+      (oleanStr.dropEnd 6).toString ++ ".lean"
     else oleanStr
   -- Common case: olean is at .lake/build/lib/Foo.olean and the
   -- source is at Foo.lean. Walk up looking for the source.

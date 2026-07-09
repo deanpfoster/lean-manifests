@@ -65,7 +65,7 @@ partial def findFrom (s pat : String) (from_ : Nat) : Option Nat :=
   let sSz := s.utf8ByteSize
   let rec go (i : Nat) : Option Nat :=
     if i + patSz > sSz then none
-    else if s.substrEq ⟨i⟩ pat 0 patSz then some i
+    else if String.Pos.Raw.substrEq s ⟨i⟩ pat 0 patSz then some i
     else go (i + 1)
   go from_
 
@@ -75,12 +75,12 @@ partial def findFrom (s pat : String) (from_ : Nat) : Option Nat :=
 partial def readBraced (s : String) (pos : Nat) : Option (String × Nat) :=
   let sSz := s.utf8ByteSize
   if pos ≥ sSz then none
-  else if s.get ⟨pos⟩ ≠ '{' then none
+  else if String.Pos.Raw.get s ⟨pos⟩ ≠ '{' then none
   else
     let rec go (i : Nat) (depth : Nat) (acc : String) : Option (String × Nat) :=
       if i ≥ sSz then none
       else
-        let c := s.get ⟨i⟩
+        let c := String.Pos.Raw.get s ⟨i⟩
         if c == '{' then go (i + 1) (depth + 1) (acc.push c)
         else if c == '}' then
           if depth == 1 then some (acc, i + 1)

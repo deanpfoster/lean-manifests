@@ -1,5 +1,6 @@
 import Lean
 import LeanManifests.Attr
+import LeanManifests.WorldClaim
 
 /-- When true, ProvenTheorem emits axioms instead of looking up proofs.
     Headers don't need to import Proofs/ files → no cascade on proof changes.
@@ -64,7 +65,8 @@ elab "Test " n:ident " := " body:term : command => do
   let errorCountAfter := stateAfter.messages.toList.filter (·.severity == .error) |>.length
   if errorCountAfter == errorCountBefore then
     -- Passed: no new errors
-    modifyEnv fun env => testResultsExt.addEntry env (fullName, { passed := 1, total := 1 })
+    let results : TestResults := ⟨1, 1⟩
+    modifyEnv fun env => testResultsExt.addEntry env (fullName, results)
   else
     -- Failed: restore state and emit sorry def
     set savedState
@@ -125,8 +127,8 @@ private def attachOptDoc (doc? : Option (Lean.TSyntax `Lean.Parser.Command.docCo
   if let some doc := doc? then
     let ns ← Lean.getCurrNamespace
     let fullName := ns ++ name
-    let docText ← Lean.getDocStringText doc
-    Lean.addDocString fullName docText
+    Lean.Elab.Command.runTermElabM fun _ =>
+      Lean.addDocString fullName (Lean.mkNullNode #[]) doc
 
 open Lean Elab Command in
 elab "Signature " n:ident " : " t:term : command => do
@@ -167,7 +169,6 @@ elab doc?:(docComment)? "ProvenTheorem " n:ident " : " t:term : command => do
   let name := n.getId
   let ns ← getCurrNamespace
   let env ← getEnv
-  let fullName := ns ++ name
   -- Search open namespaces for existing declarations
   let scopes := (← getOpenDecls).filterMap fun d => match d with
     | .simple ns _ => some ns
@@ -187,8 +188,6 @@ elab doc?:(docComment)? "ProvenTheorem " n:ident " : " t:term : command => do
     elabCommand (← `(@[manifest_entry] axiom $n : $t))
     attachOptDoc doc? n.getId
   else
-    let proofName := name.appendAfter "_proof"
-    let derivationName := name.appendAfter "_derivation"
     let proofName := name.appendAfter "_proof"
     let derivationName := name.appendAfter "_derivation"
     let hasProof := findInEnv proofName
@@ -300,6 +299,8 @@ elab doc?:(docComment)? "TestedConjecture " n:ident " : " t:term : command => do
         if !isMarkedClassical then
           logWarning m!"TestedConjecture {name}: ⚠ test witness may be vacuous (uses absurd/False.elim). Add `def {testId}_is_classical := ()` to suppress, or provide a positive test."
     | none => pure ()
+    let results : TestResults := ⟨1, 1⟩
+    modifyEnv fun env => testResultsExt.addEntry env (fullName, results)
   -- Create theorem
   elabCommand (← `(@[manifest_entry] theorem $n : $t := by sorry))
   attachOptDoc doc? n.getId
@@ -428,10 +429,10 @@ elab doc?:(docComment)? "Sketch " n:ident : command => do
   elabCommand (← `(@[sketch] def $n : Unit := ()))
   -- Attach the doc-comment to the resulting def.
   if let some docCmt := doc? then
-    let docStr ← Lean.getDocStringText docCmt
     let ns ← getCurrNamespace
     let fullName := ns ++ n.getId
-    Lean.addDocString fullName docStr
+    Lean.Elab.Command.runTermElabM fun _ =>
+      Lean.addDocString fullName (Lean.mkNullNode #[]) docCmt
 
 -- ManifestAxiom: a permanent environmental assumption we explicitly accept.
 -- Identical to UnprovenConjecture in proof terms (reduces to sorry), but
@@ -681,9 +682,16 @@ private def restateImpl (n : Lean.TSyntax `ident) (sourceName : Lean.Name) : Com
     let localName := localNs ++ name
     if (env.find? localName).isSome then return
     let hasSorry := info.getUsedConstantsAsSet.contains ``sorryAx
+    let isWorldClaim := LeanManifests.hasWorldClaimAttr env sourceName
     let srcIdent := Lean.mkIdent sourceName
-    elabCommand (← `(@[manifest_entry] noncomputable def $n := $srcIdent))
-    if !hasSorry then
+    if isWorldClaim then
+      elabCommand (← `(@[manifest_entry, world_claim] noncomputable def $n := $srcIdent))
+      logInfo m!"Restate {name}: ⬡ WorldClaim (from {sourceName})"
+    else
+      elabCommand (← `(@[manifest_entry] noncomputable def $n := $srcIdent))
+    if isWorldClaim then
+      pure ()
+    else if !hasSorry then
       logInfo m!"Restate {name}: ● ProvenTheorem (from {sourceName})"
     else
       let derivationName := sourceName.appendAfter "_derivation"
@@ -735,7 +743,7 @@ elab doc?:(docComment)? "Restate " n:ident : command => do
   -- This handles cross-library restates where the source namespace isn't open
   let suffix := "." ++ name.toString
   let mut candidates : Array Lean.Name := #[]
-  for (constName, info) in env.constants do
+  for (constName, _) in env.constants do
     if constName == name then continue
     let s := constName.toString
     if s.endsWith suffix || s == name.toString then
@@ -789,7 +797,7 @@ where
       let visited := visited.insert n
       match env.find? n with
       | none => visited
-      | some info => info.getUsedConstantsAsSet.fold go visited
+      | some info => info.getUsedConstantsAsSet.toList.foldl go visited
 
 -- Check that all IO-bearing constants reachable from `root` are in `allowed`.
 -- If the list is complete, emits `theorem <root>_io_surface_complete : True`

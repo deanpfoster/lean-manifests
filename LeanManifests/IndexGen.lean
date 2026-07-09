@@ -102,7 +102,7 @@ def generateIndex (env : Environment) (namespacePrefix : String) : Array Functio
     let modOpt := env.getModuleIdxFor? fn
     let modStr := match modOpt with
       | some idx =>
-        let m := env.allImportedModuleNames.get! idx
+        let m := env.allImportedModuleNames[idx]!
         m.toString.replace "." "/" ++ ".lean"
       | none => "unknown"
     let annotated := annotatedMap.getD fn #[]
@@ -146,7 +146,7 @@ def lookupFunction (env : Environment) (namespacePrefix : String) (target : Name
   let prefix_ := namespacePrefix ++ "."
   let modOpt := env.getModuleIdxFor? target
   let modStr := match modOpt with
-    | some idx => (env.allImportedModuleNames.get! idx).toString.replace "." "/" ++ ".lean"
+    | some idx => (env.allImportedModuleNames[idx]!).toString.replace "." "/" ++ ".lean"
     | none => "unknown"
 
   let mut out := s!"## {target} ({modStr})\n\n"

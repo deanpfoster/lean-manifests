@@ -116,11 +116,11 @@ def approxEq (a b : Float) (tol : Float := 1e-10) : Bool :=
 /-- Approximate equality for float arrays (element-wise). -/
 def approxEqArray (a b : Array Float) (tol : Float := 1e-10) : Bool :=
   a.size == b.size &&
-  (Array.zipWith a b (fun x y => approxEq x y tol)).all id
+  (Array.zipWith (fun x y => approxEq x y tol) a b).all id
 
 /-- Normalized string comparison (trim, collapse whitespace, normalize newlines). -/
 def normalizedEq (a b : String) : Bool :=
-  let norm (s : String) := s.trim.replace "\r\n" "\n"
+  let norm (s : String) := s.trimAscii.toString.replace "\r\n" "\n"
   norm a == norm b
 
 /-- Row-set equality for string arrays (order-independent). -/

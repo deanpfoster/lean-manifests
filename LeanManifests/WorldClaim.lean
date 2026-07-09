@@ -159,7 +159,7 @@ private partial def isVacuousProp : Lean.Expr → Bool
     can't model" structural check. -/
 private partial def reachableFromExpr (env : Lean.Environment) (e : Lean.Expr) : Lean.NameSet :=
   let initial : Lean.NameSet := e.getUsedConstants.foldl (init := .empty) (·.insert ·)
-  initial.fold expand initial
+  initial.toList.foldl expand initial
 where
   expand (visited : Lean.NameSet) (n : Lean.Name) : Lean.NameSet :=
     if visited.contains n then visited
@@ -167,7 +167,7 @@ where
       let visited := visited.insert n
       match env.find? n with
       | none => visited
-      | some info => info.getUsedConstantsAsSet.fold expand visited
+      | some info => info.getUsedConstantsAsSet.toList.foldl expand visited
 
 /-- True iff a WorldClaim's type structurally touches something
     Lean cannot model in pure logic — IO, IO.Ref, @[extern], or
@@ -302,10 +302,10 @@ def elabWorldClaim : CommandElab := fun stx => do
     elabCommand (← `($combinedAttrs:attributes def $n : Prop := $t))
     -- Attach the doc-comment to the resulting def.
     if let some docCmt := doc? then
-      let docStr ← Lean.getDocStringText docCmt
       let ns ← getCurrNamespace
       let fullName := ns ++ n.getId
-      Lean.addDocString fullName docStr
+      Lean.Elab.Command.runTermElabM fun _ =>
+        Lean.addDocString fullName (Lean.mkNullNode #[]) docCmt
   | _ => throwUnsupportedSyntax
 
 end LeanManifests
