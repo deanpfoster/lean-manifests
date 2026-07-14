@@ -4,17 +4,16 @@ import LeanManifests.Manifests.MacroContracts
 
   Two manifests, one going up, one going down:
 
-  **LeanEnvironment.lean** — manifest TO Leo (15 claims about Lean's 200K+ lines)
-    15 UnprovenConjectures + 1 ProvenTheorem (error_bind_is_error, proven by rfl)
-    Vocabulary: UsesSorry, SorryFree, DirectlySorry, IsTheoremElaboration
+  **LeanEnvironment.lean** — manifest TO Leo
+    Trusted claims about Lean's Environment API, plus proved local bookkeeping
+    facts and sketches for transition properties that still need semantics.
+    Vocabulary: UsesSorry, SorryFree, DirectlySorry
     All claims have real Prop types — zero placeholder True.
 
-  **MacroContracts.lean** — manifest FROM us (3 DerivedConjectures)
-    ProvenTheoremSpec: n_proof exists → sorry-free thmInfo with matching type
-    TestedConjectureSpec: n_test exists → sorry thmInfo
-    EvidenceOrderingInvariant: _proof names are SorryFree, _test names UsesSorry
-    Dependencies auto-discovered: elab_theorem_creates_thmInfo, real_proof_no_sorry,
-      find_name_consistent, sorry_proof_detected
+  **MacroContracts.lean** — structural postcondition vocabulary
+    Defines what the environment should look like after each macro succeeds.
+    It deliberately makes no theorem/conjecture claims about macro correctness
+    until we have an operational semantics for CommandElabM.
 
   **Tests** — verify contracts on concrete names at elaboration time
     EnvironmentTests.lean: #check_is_theorem, #check_has_sorry, etc.
@@ -41,9 +40,9 @@ import LeanManifests.Manifests.MacroContracts
   ## Dependency chain
 
   Leo's Lean (200K+ lines)
-    ↑ 15 UnprovenConjectures + 1 ProvenTheorem (LeanEnvironment.lean)
+    ↑ LeanEnvironment claims and local proved bookkeeping
   Our macros (350 lines)
-    ↑ 3 DerivedConjectures depending on 5 of Leo's claims (MacroContracts.lean)
+    ↑ structural postcondition definitions (MacroContracts.lean)
   Library manifests (l3m, lean-stats, markdown-cm, etc.)
     ↑ ProvenTheorem / TestedConjecture / FailingConjecture / etc.
   Consumers

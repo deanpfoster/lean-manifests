@@ -2,6 +2,7 @@ import Lean
 import LeanManifests.Attr
 import LeanManifests.WorldClaim
 import LeanManifests.IndexGen
+import LeanManifests.Sorry
 
 /-! # LeanManifests/LatexExtract.lean — Manifest entries → JSON for LaTeX/HTML/Verso
 
@@ -94,7 +95,7 @@ def classifyEntry (env : Environment) (n : Name) : String :=
   else if hasManifestEntryAttr env n then
     match env.find? n with
     | some (.thmInfo val) =>
-      if val.value.hasSorry then "WithSorry"
+      if LeanManifests.constantInfoReachesSorryAx env (.thmInfo val) then "WithSorry"
       else "ProvenTheorem"
     | some (.axiomInfo _) => "ProvenTheorem"
     | _ => "Other"

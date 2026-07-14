@@ -101,8 +101,12 @@ def hasWorldClaimAttr (env : Environment) (n : Name) : Bool :=
   worldClaimAttr.hasTag env n
 
 /-- Names of all `@[world_claim]`-tagged declarations. -/
-def worldClaimNames (env : Environment) : Array Name :=
-  worldClaimAttr.ext.getState env |>.toArray
+def worldClaimNames (env : Environment) : Array Name := Id.run do
+  let mut result : Array Name := #[]
+  for (n, _) in env.constants do
+    if hasWorldClaimAttr env n then
+      result := result.push n
+  return result
 
 /-- The `@[falsifies "<tier>"]` parametric attribute. Tags a
     WorldClaim with how it would be falsified:
@@ -111,7 +115,7 @@ def worldClaimNames (env : Environment) : Array Name :=
         (a smoke script can verify it); promotable to TestedConjecture
       "shell-testable" — needs xxd, strace, or a sibling-process
         observer; not testable from inside Lean alone
-      "OS-axiomatic" — about a foreign system (Linux kernel, git,
+      "OS-trust-boundary" — about a foreign system (Linux kernel, git,
         hardware, terminal), behavior may change with version
 
     Per Rule 10 of `docs/spec-driven-manifests.md`. Trust reports
@@ -120,7 +124,7 @@ def worldClaimNames (env : Environment) : Array Name :=
 
     Usage:
 
-      @[falsifies "OS-axiomatic"]
+      @[falsifies "OS-trust-boundary"]
       WorldClaim realpathHonest := ...
 
     The string is enforced at the macro level: only the three
@@ -130,14 +134,14 @@ syntax (name := falsifiesAttr) "falsifies " str : attr
 initialize falsifiesExtension : ParametricAttribute String ←
   registerParametricAttribute {
     name := `falsifiesAttr
-    descr := "tier label for a WorldClaim's falsifiability — \"lean-testable\", \"shell-testable\", or \"OS-axiomatic\""
+    descr := "tier label for a WorldClaim's falsifiability — \"lean-testable\", \"shell-testable\", or \"OS-trust-boundary\""
     getParam := fun _name stx => match stx with
       | `(attr| falsifies $s:str) =>
         let tier := s.getString
-        if tier == "lean-testable" || tier == "shell-testable" || tier == "OS-axiomatic" then
+        if tier == "lean-testable" || tier == "shell-testable" || tier == "OS-trust-boundary" then
           return tier
         else
-          throwError m!"falsifies: tier must be one of \"lean-testable\", \"shell-testable\", \"OS-axiomatic\" — got {tier}"
+          throwError m!"falsifies: tier must be one of \"lean-testable\", \"shell-testable\", \"OS-trust-boundary\" — got {tier}"
       | _ => throwError "invalid falsifies attribute"
   }
 

@@ -1,5 +1,6 @@
 import Lean
 import LeanManifests.Attr
+import LeanManifests.Sorry
 
 /-! # LeanManifests/Workplan.lean — Reusable workplan generator
 
@@ -87,7 +88,7 @@ def collect (env : Environment) (namespacePrefix : String) : Array Entry := Id.r
     let isSketch := hasSketchAttr env n
     let isManifestEntry := manifestEntryAttr.hasTag env n
     let isAxiom := manifestAxiomAttr.hasTag env n
-    let usesSorry := ci.getUsedConstantsAsSet.contains ``sorryAx
+    let usesSorry := LeanManifests.constantInfoReachesSorryAx env ci
     let candidate :=
       isSketch ||
       (isManifestEntry && !isAxiom && usesSorry)

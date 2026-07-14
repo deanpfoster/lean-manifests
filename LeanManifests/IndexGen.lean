@@ -1,5 +1,6 @@
 import Lean
 import LeanManifests.Attr
+import LeanManifests.Sorry
 /-! # LeanManifests/IndexGen.lean — Reusable theorem index generator
 
 Generic utility for any project using lean-manifests. Walks the environment,
@@ -26,7 +27,7 @@ def classifyTheorem (env : Environment) (name : Name) : String :=
   else if hasManifestEntryAttr env name then
     match env.find? name with
     | some (.thmInfo val) =>
-      if val.value.hasSorry then "TestedConjecture"
+      if LeanManifests.constantInfoReachesSorryAx env (.thmInfo val) then "TestedConjecture"
       else "ProvenTheorem"
     | some (.axiomInfo _) => "ProvenTheorem"
     | _ => "theorem"

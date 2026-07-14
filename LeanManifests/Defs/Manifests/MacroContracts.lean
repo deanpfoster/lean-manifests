@@ -3,8 +3,13 @@ import Lean
 
 /-! # Vocabulary for macro contracts
 
-  Specs for all 11 macros + cross-cutting properties.
-  Each spec describes the Environment effect of running the macro.
+  Structural postconditions for the manifest macros.
+
+  These are deliberately *not* proofs that command elaboration has happened.
+  They are predicates over an already-built `Environment`: "the named
+  declaration now has this shape". A real macro-correctness theorem needs an
+  operational model of `CommandElabM`; until then, the manifest should not claim
+  universal macro-correctness over arbitrary environments.
 -/
 
 open Lean LeanEnvironment
@@ -13,103 +18,100 @@ open Lean LeanEnvironment
 -- § Evidence macro specs
 -- ════════════════════════════════════════════════════════════
 
-/-- ProvenTheorem: creates sorry-free thmInfo from _proof or _derivation -/
+/-- The named declaration is a theorem with type `t`. -/
+def NamedTheorem (env : Environment) (n : Name) (t : Expr) : Prop :=
+  match env.find? n with
+  | some (.thmInfo val) => val.type = t
+  | _ => False
+
+/-- The named declaration is a definition with type `t`. -/
+def NamedDefinition (env : Environment) (n : Name) (t : Expr) : Prop :=
+  match env.find? n with
+  | some (.defnInfo val) => val.type = t
+  | _ => False
+
+/-- The named declaration is an axiom with type `t`. -/
+def NamedAxiom (env : Environment) (n : Name) (t : Expr) : Prop :=
+  match env.find? n with
+  | some (.axiomInfo val) => val.type = t
+  | _ => False
+
+/-- The named declaration exists and locally mentions `sorryAx`. -/
+def NamedUsesSorry (env : Environment) (n : Name) : Prop :=
+  match env.find? n with
+  | some ci => UsesSorry ci
+  | none => False
+
+/-- The named declaration exists and does not locally mention `sorryAx`. -/
+def NamedSorryFree (env : Environment) (n : Name) : Prop :=
+  match env.find? n with
+  | some ci => SorryFree ci
+  | none => False
+
+/-- `ProvenTheorem`: the exported name is a sorry-free theorem of type `t`. -/
 def ProvenTheoremSpec (env : Environment) (n : Name) (t : Expr) : Prop :=
-  let proofName := n.appendAfter "_proof"
-  let derivName := n.appendAfter "_derivation"
-  ((env.find? proofName).isSome ∨ (env.find? derivName).isSome) →
-  ∃ ci : ConstantInfo,
-    match ci with
-    | .thmInfo val => val.type = t ∧ SorryFree ci
-    | _ => False
+  NamedTheorem env n t ∧ NamedSorryFree env n
 
-/-- TestedConjecture: creates sorry thmInfo, requires _test or all Tests passing -/
+/-- `TestedConjecture`: the exported name is a sorry-backed theorem of type `t`.
+
+Test pass counts live in `testResultsExt`, not in `ConstantInfo`, so this
+structural predicate intentionally does not pretend to encode the test ledger. -/
 def TestedConjectureSpec (env : Environment) (n : Name) (t : Expr) : Prop :=
-  let testName := n.appendAfter "_test"
-  (env.find? testName).isSome →
-  ∃ ci : ConstantInfo,
-    match ci with
-    | .thmInfo val => val.type = t ∧ UsesSorry ci
-    | _ => False
+  NamedTheorem env n t ∧ NamedUsesSorry env n
 
-/-- FailingConjecture: creates sorry thmInfo, requires tests with at least one failing -/
+/-- `FailingConjecture`: same declaration shape as a tested conjecture, plus
+external evidence that at least one registered test failed. -/
 def FailingConjectureSpec (env : Environment) (n : Name) (t : Expr)
-    (passed total : Nat) : Prop :=
-  total > 0 →
-  passed < total →
-  ∃ ci : ConstantInfo,
-    match ci with
-    | .thmInfo val => val.type = t ∧ UsesSorry ci
-    | _ => False
+    (numPassed : Nat) (numTotal : Nat) : Prop :=
+  NamedTheorem env n t ∧ NamedUsesSorry env n ∧ numTotal > 0 ∧ numPassed < numTotal
 
-/-- Test macro: tries elaboration, records pass/fail, always emits a def -/
+/-- `Test`: the macro emits a numbered witness definition. -/
 def TestMacroSpec (env : Environment) (n : Name) (idx : Nat) : Prop :=
   let defName := n.appendAfter s!"_test_{idx}"
-  (env.find? defName).isSome
+  match env.find? defName with
+  | some (.defnInfo _) => True
+  | _ => False
 
-/-- UnprovenConjecture: creates sorry thmInfo, no requirements -/
+/-- `UnprovenConjecture`: a sorry-backed theorem of type `t`. -/
 def UnprovenConjectureSpec (env : Environment) (n : Name) (t : Expr) : Prop :=
-  ∃ ci : ConstantInfo,
-    match ci with
-    | .thmInfo val => val.type = t ∧ UsesSorry ci
-    | _ => False
+  NamedTheorem env n t ∧ NamedUsesSorry env n
 
-/-- DecomposedConjecture: creates sorry thmInfo, requires _derivation,
-    AND all sorry deps of the derivation must have _test witnesses -/
+/-- `DecomposedConjecture`: a sorry-backed theorem of type `t` whose derivation
+name is present. Dependency testing is enforced by the macro implementation, not
+by this environment-shape predicate. -/
 def DecomposedConjectureSpec (env : Environment) (n : Name) (t : Expr) : Prop :=
   let derivName := n.appendAfter "_derivation"
-  (env.find? derivName).isSome →
-  -- The derivation exists and all its sorry deps are tested
-  (∀ (dep : Name),
-    match env.find? dep with
-    | some depCi =>
-      UsesSorry depCi →
-      (env.find? (dep.appendAfter "_test")).isSome
-    | none => True) →
-  ∃ ci : ConstantInfo,
-    match ci with
-    | .thmInfo val => val.type = t ∧ UsesSorry ci
-    | _ => False
+  NamedTheorem env n t ∧ NamedUsesSorry env n ∧ (env.find? derivName).isSome
 
-/-- DerivedConjecture: creates sorry thmInfo, requires _derivation,
-    auto-reports which dependencies have sorry -/
+/-- `DerivedConjecture`: a sorry-backed theorem of type `t` whose derivation
+name is present. -/
 def DerivedConjectureSpec (env : Environment) (n : Name) (t : Expr) : Prop :=
   let derivName := n.appendAfter "_derivation"
-  (env.find? derivName).isSome →
-  ∃ ci : ConstantInfo,
-    match ci with
-    | .thmInfo val => val.type = t ∧ UsesSorry ci
-    | _ => False
+  NamedTheorem env n t ∧ NamedUsesSorry env n ∧ (env.find? derivName).isSome
 
 -- ════════════════════════════════════════════════════════════
 -- § Other macro specs
 -- ════════════════════════════════════════════════════════════
 
-/-- Signature: check type if function exists, create axiom if not -/
+/-- `Signature`: if the name already existed, it had type `t`; otherwise the
+post-environment contains an axiom of type `t`. -/
 def SignatureSpec (envBefore envAfter : Environment) (n : Name) (t : Expr) : Prop :=
   match envBefore.find? n with
   | some ci => ci.type = t
-  | none =>
-    match envAfter.find? n with
-    | some (.axiomInfo val) => val.type = t
-    | _ => False
+  | none => NamedAxiom envAfter n t
 
 /-- FastHeader: always creates an axiom -/
 def FastHeaderSpec (envAfter : Environment) (n : Name) (t : Expr) : Prop :=
-  match envAfter.find? n with
-  | some (.axiomInfo val) => val.type = t
-  | _ => False
+  NamedAxiom envAfter n t
 
-/-- VerifyAxiom: checks _proof/_derivation exists with matching type,
-    doesn't modify env (just emits info/error) -/
+/-- `VerifyAxiom`: a proof or derivation witness with type `t` exists. -/
 def VerifyAxiomSpec (env : Environment) (n : Name) (t : Expr) : Prop :=
   let proofName := n.appendAfter "_proof"
   let derivName := n.appendAfter "_derivation"
-  -- Success iff proof or derivation exists
-  (env.find? proofName).isSome ∨ (env.find? derivName).isSome
+  (NamedTheorem env proofName t ∨ NamedDefinition env proofName t) ∨
+  (NamedTheorem env derivName t ∨ NamedDefinition env derivName t)
 
-/-- Wrap: creates a noncomputable def aliasing another name -/
--- Wrap: creates a def that references the target
+/-- `Wrap`: the wrapper declaration references the target name. -/
 def WrapSpec (envAfter : Environment) (n : Name) (target : Name) : Prop :=
   match envAfter.find? n with
   | some ci => ci.getUsedConstantsAsSet.contains target  -- n references target
@@ -119,26 +121,23 @@ def WrapSpec (envAfter : Environment) (n : Name) (target : Name) : Prop :=
 -- § Cross-cutting properties
 -- ════════════════════════════════════════════════════════════
 
-/-- Evidence ordering: _proof names are SorryFree, _test names UsesSorry -/
-def EvidenceOrderingInvariant (env : Environment) : Prop :=
-  (∀ (n : Name),
-    (env.find? (n.appendAfter "_proof")).isSome →
-    match env.find? n with
-    | some ci => SorryFree ci
-    | none => True) ∧
-  (∀ (n : Name),
-    (env.find? (n.appendAfter "_test")).isSome →
-    match env.find? n with
-    | some ci => UsesSorry ci
-    | none => True)
+/-- Local evidence ordering for one exported name. -/
+def EvidenceOrderingFor (env : Environment) (n : Name) : Prop :=
+  ((env.find? (n.appendAfter "_proof")).isSome →
+    NamedSorryFree env n) ∧
+  ((env.find? (n.appendAfter "_test")).isSome →
+    NamedUsesSorry env n)
 
-/-- Strict ordering: DecomposedConjecture requirements ⊃ TestedConjecture requirements -/
+/-- Legacy aggregate spelling retained as an explicit universal over the local
+predicate, not as an implicit claim about arbitrary proof/test names. -/
+def EvidenceOrderingInvariant (env : Environment) : Prop :=
+  ∀ n, EvidenceOrderingFor env n
+
+/-- Strict ordering, as an environment-shape implication. -/
 def StrictOrderingSpec (env : Environment) (n : Name) (t : Expr) : Prop :=
-  -- If DecomposedConjecture compiles, TestedConjecture would also compile
-  -- (because _derivation exists implies we could create a _test from it)
   DecomposedConjectureSpec env n t → TestedConjectureSpec env n t
 
-/-- Redundancy: if name already exists, macro just type-checks -/
+/-- Redundancy check for an existing name. -/
 def RedundancySpec (env : Environment) (n : Name) (t : Expr) : Prop :=
   (env.find? n).isSome →
   match env.find? n with
@@ -150,25 +149,16 @@ def FastModeSpec (envAfter : Environment) (n : Name) (t : Expr) : Prop :=
   -- When levelized.fast = true, ProvenTheorem acts like FastHeader
   FastHeaderSpec envAfter n t
 
-/-- Promotion: if DerivedConjecture compiles and sorry deps become zero,
-    ProvenTheorem also compiles (no rename needed) -/
+/-- Promotion shape: the exported theorem is already sorry-free. -/
 def PromotionSpec (env : Environment) (n : Name) (t : Expr) : Prop :=
-  let derivName := n.appendAfter "_derivation"
-  -- If derivation exists and is sorry-free, ProvenTheorem succeeds
-  match env.find? derivName with
-  | some ci => SorryFree ci → ProvenTheoremSpec env n t
-  | none => True
+  ProvenTheoremSpec env n t
 
-/-- Vacuous test detection: test using absurd/False.elim triggers warning -/
+/-- The test witness uses a classical-false/vacuous-proof indicator. -/
 def VacuousTestSpec (env : Environment) (n : Name) : Prop :=
   let testName := n.appendAfter "_test"
   match env.find? testName with
   | some ci =>
     let usesAbsurd := ci.getUsedConstantsAsSet.contains ``absurd
     let usesFalseElim := ci.getUsedConstantsAsSet.contains ``False.elim
-    -- If test uses absurd/False.elim, it MAY be vacuous
-    (usesAbsurd ∨ usesFalseElim) →
-    -- Warning is emitted (can't express "warning" as Prop, but we can say:
-    -- the test is flagged as potentially vacuous)
-    True  -- the warning behavior is observable, not a Prop
-  | none => True
+    usesAbsurd ∨ usesFalseElim
+  | none => False

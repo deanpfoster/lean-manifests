@@ -1,5 +1,6 @@
 import Lean
 import LeanManifests.Attr
+import LeanManifests.Sorry
 import LeanManifests.WorldClaim
 
 /-- When true, ProvenTheorem emits axioms instead of looking up proofs.
@@ -169,18 +170,28 @@ elab doc?:(docComment)? "ProvenTheorem " n:ident " : " t:term : command => do
   let name := n.getId
   let ns ← getCurrNamespace
   let env ← getEnv
-  -- Search open namespaces for existing declarations
+  -- Search open namespaces for proof sources. Only a declaration in the
+  -- current namespace counts as "already emitted"; an imported/open theorem
+  -- with the same bare name should not silently hide this manifest entry.
   let scopes := (← getOpenDecls).filterMap fun d => match d with
     | .simple ns _ => some ns
     | _ => none
-  let findInEnv (n : Lean.Name) : Bool :=
-    (env.find? (ns ++ n)).isSome || (env.find? n).isSome ||
-    scopes.any fun s => (env.find? (s ++ n)).isSome
-  -- If name already exists (in any reachable scope), just verify the type matches
-  if findInEnv name then
+  let resolveInEnv? (n : Lean.Name) : Option Lean.Name :=
+    let current := ns ++ n
+    if (env.find? current).isSome then some current
+    else if (env.find? n).isSome then some n
+    else
+      scopes.findSome? fun s =>
+        let scopedName := s ++ n
+        if (env.find? scopedName).isSome then some scopedName else none
+  let currentName := ns ++ name
+  -- If the current namespace already contains this declaration, verify the
+  -- type matches and do not add a duplicate manifest entry.
+  if (env.find? currentName).isSome then
+    let currentIdent := Lean.mkIdent currentName
     elabCommand (← `(
       set_option linter.unusedVariables false in
-      noncomputable example : $t := $n))
+      noncomputable example : $t := $currentIdent))
     attachOptDoc doc? n.getId
     return
   let fast := levelized.fast.get (← getOptions)
@@ -190,47 +201,36 @@ elab doc?:(docComment)? "ProvenTheorem " n:ident " : " t:term : command => do
   else
     let proofName := name.appendAfter "_proof"
     let derivationName := name.appendAfter "_derivation"
-    let hasProof := findInEnv proofName
-    let hasDeriv := findInEnv derivationName
-    if hasProof then
-      let rid := Lean.mkIdent proofName
+    let proof? := resolveInEnv? proofName
+    let deriv? := resolveInEnv? derivationName
+    let source? := resolveInEnv? name
+    if let some proofSource := proof? then
+      let rid := Lean.mkIdent proofSource
       elabCommand (← `(@[manifest_entry] theorem $n : $t := $rid))
       attachOptDoc doc? n.getId
-      -- Transitive sorry check (3 levels deep)
+      -- Transitive sorry check.
       let env ← getEnv
-      let fullName := ns ++ name
-      if let some info := env.find? fullName then
-        let hasSorry := info.getUsedConstantsAsSet.any fun c =>
-          if c == ``sorryAx then true
-          else match env.find? c with
-            | some ci => ci.getUsedConstantsAsSet.any fun c2 =>
-                if c2 == ``sorryAx then true
-                else match env.find? c2 with
-                  | some ci2 => ci2.getUsedConstantsAsSet.contains ``sorryAx
-                  | none => false
-            | none => false
-        if hasSorry then
+      if let some info := env.find? currentName then
+        if LeanManifests.constantInfoReachesSorryAx env info then
           throwError s!"ProvenTheorem {name}: proof uses sorry — use DerivedConjecture or TestedConjecture instead"
-    else if hasDeriv then
-      let rid := Lean.mkIdent derivationName
+    else if let some derivSource := deriv? then
+      let rid := Lean.mkIdent derivSource
       elabCommand (← `(@[manifest_entry] theorem $n : $t := $rid))
       attachOptDoc doc? n.getId
       let env ← getEnv
-      let fullName := ns ++ name
-      if let some info := env.find? fullName then
-        let hasSorry := info.getUsedConstantsAsSet.any fun c =>
-          if c == ``sorryAx then true
-          else match env.find? c with
-            | some ci => ci.getUsedConstantsAsSet.any fun c2 =>
-                if c2 == ``sorryAx then true
-                else match env.find? c2 with
-                  | some ci2 => ci2.getUsedConstantsAsSet.contains ``sorryAx
-                  | none => false
-            | none => false
-        if hasSorry then
+      if let some info := env.find? currentName then
+        if LeanManifests.constantInfoReachesSorryAx env info then
           throwError s!"ProvenTheorem {name}: derivation uses sorry — use DerivedConjecture instead"
+    else if let some source := source? then
+      let rid := Lean.mkIdent source
+      elabCommand (← `(@[manifest_entry] theorem $n : $t := $rid))
+      attachOptDoc doc? n.getId
+      let env ← getEnv
+      if let some info := env.find? currentName then
+        if LeanManifests.constantInfoReachesSorryAx env info then
+          throwError s!"ProvenTheorem {name}: source theorem uses sorry — use DerivedConjecture or TestedConjecture instead"
     else
-      throwError s!"ProvenTheorem {name}: neither '{proofName}' nor '{derivationName}' found"
+      throwError s!"ProvenTheorem {name}: neither '{proofName}' nor '{derivationName}' nor an existing source theorem '{name}' found"
 
 -- Helper: check if name already exists, verify type if so (for redundant manifests)
 open Lean Elab Command in
@@ -333,8 +333,8 @@ private def isVacuousProp : Lean.Expr → Bool
   | .forallE _ _ body _ => isVacuousProp body
   | _ => false
 
-/-- Walk the environment, look for any existing theorem (not axiom, not
-    sorry-using) whose type is definitionally equal to `t`. If found,
+/-- Walk the manifest surface, look for any existing manifest theorem (not axiom,
+    not sorry-using) whose type is definitionally equal to `t`. If found,
     or if the type is vacuous (`True` or `∀ ..., True`), emit a warning. -/
 private def warnIfTypeAlreadyProven (n : Lean.TSyntax `ident) (t : Lean.TSyntax `term)
     (env : Lean.Environment) : Lean.Elab.Command.CommandElabM Unit := do
@@ -355,6 +355,9 @@ private def warnIfTypeAlreadyProven (n : Lean.TSyntax `ident) (t : Lean.TSyntax 
       match info with
       | .thmInfo _ => pure ()
       | _ => continue
+      -- Keep the duplicate check on the authored manifest surface. Scanning every
+      -- imported theorem is too expensive and produces noisy standard-library hits.
+      if !hasManifestEntryAttr env existingName then continue
       -- Skip private/internal names and compiler-generated equation lemmas
       let s := existingName.toString
       if s.startsWith "_private." || s.startsWith "_aux." then continue
@@ -363,7 +366,7 @@ private def warnIfTypeAlreadyProven (n : Lean.TSyntax `ident) (t : Lean.TSyntax 
          (s.splitOn ".match_").length > 1 || (s.splitOn ".proof_").length > 1 then
         continue
       -- Skip sorry-using theorems (other UnprovenConjectures)
-      if info.getUsedConstantsAsSet.contains ``sorryAx then continue
+      if LeanManifests.constantInfoReachesSorryAx env info then continue
       -- Defeq check (try, ignore errors)
       try
         if ← Lean.Meta.isDefEq info.type tExpr then
@@ -471,7 +474,7 @@ private def findSorryDeps (env : Lean.Environment) (info : Lean.ConstantInfo) : 
     if c == ``sorryAx then continue
     match env.find? c with
     | some cinfo =>
-      if cinfo.getUsedConstantsAsSet.contains ``sorryAx then
+      if LeanManifests.constantInfoReachesSorryAx env cinfo then
         result := result.push c
     | none => pure ()
   return result
@@ -493,6 +496,7 @@ elab doc?:(docComment)? "DerivedConjecture " n:ident " : " t:term : command => d
   | none => logWarning m!"DerivedConjecture: could not find '{derivationId}' for dependency analysis"
   | some info =>
     let allDeps := info.getUsedConstantsAsSet
+    let directSorry := allDeps.contains ``sorryAx
     let sorryDeps := findSorryDeps env info
     -- Count total non-builtin theorem deps vs sorry deps for fraction
     let mut totalTheorems : Nat := 0
@@ -503,10 +507,15 @@ elab doc?:(docComment)? "DerivedConjecture " n:ident " : " t:term : command => d
       | some cinfo =>
         if let .thmInfo _ := cinfo then
           totalTheorems := totalTheorems + 1
-          if !cinfo.getUsedConstantsAsSet.contains ``sorryAx then
+          if !LeanManifests.constantInfoReachesSorryAx env cinfo then
             provenTheorems := provenTheorems + 1
       | none => pure ()
-    if sorryDeps.isEmpty then
+    if directSorry then
+      let pct := if totalTheorems > 0 then provenTheorems * 100 / totalTheorems else 0
+      let manifestAxiomDeps := sorryDeps.filter (fun d => hasManifestAxiomAttr env d)
+      let unconjDeps := sorryDeps.filter (fun d => !hasManifestAxiomAttr env d)
+      logInfo m!"DerivedConjecture {name}: partial ({provenTheorems}/{totalTheorems} theorem deps proven, {pct}%)\n  direct sorry in derivation: replace raw `sorry` with named manifest dependencies\n  manifest axioms (permanent): {manifestAxiomDeps}\n  unproven conjectures (TODOs): {unconjDeps}"
+    else if sorryDeps.isEmpty then
       logInfo m!"DerivedConjecture {name}: no sorry dependencies — consider promoting to ProvenTheorem"
     else
       let pct := if totalTheorems > 0 then provenTheorems * 100 / totalTheorems else 0
@@ -564,6 +573,7 @@ elab doc?:(docComment)? "DecomposedConjecture " n:ident " : " t:term : command =
   match info? with
   | none => logWarning m!"DecomposedConjecture: could not find '{derivationId}'"
   | some info =>
+    let directSorry := info.getUsedConstantsAsSet.contains ``sorryAx
     let sorryDeps := findSorryDeps env info
     let scopes := (← getOpenDecls).filterMap fun d => match d with
       | .simple ns _ => some ns
@@ -586,7 +596,9 @@ elab doc?:(docComment)? "DecomposedConjecture " n:ident " : " t:term : command =
         details := details.push s!"  {dep}: UNTESTED ✗ — needs {testName}"
     if !allTested then
       throwError s!"DecomposedConjecture {name}: all sorry deps must be at least TestedConjecture\n{"\n".intercalate details.toList}"
-    if sorryDeps.isEmpty then
+    if directSorry then
+      logWarning m!"DecomposedConjecture {name}: derivation contains a direct raw `sorry`; replace it with named tested manifest dependencies"
+    else if sorryDeps.isEmpty then
       logInfo m!"DecomposedConjecture {name}: no sorry deps — consider promoting to DerivedConjecture or ProvenTheorem"
     else
       logInfo m!"DecomposedConjecture {name}: all {sorryDeps.size} lemmas tested ◐\n{"\n".intercalate details.toList}"
@@ -681,28 +693,45 @@ private def restateImpl (n : Lean.TSyntax `ident) (sourceName : Lean.Name) : Com
     let localNs ← getCurrNamespace
     let localName := localNs ++ name
     if (env.find? localName).isSome then return
-    let hasSorry := info.getUsedConstantsAsSet.contains ``sorryAx
+    let hasSorry := LeanManifests.constantInfoReachesSorryAx env info
+    let sorryDeps := if hasSorry then findSorryDeps env info else #[]
     let isWorldClaim := LeanManifests.hasWorldClaimAttr env sourceName
     let srcIdent := Lean.mkIdent sourceName
+    let sourceIsProp ← liftTermElabM <| Meta.isProp info.type
     if isWorldClaim then
-      elabCommand (← `(@[manifest_entry, world_claim] noncomputable def $n := $srcIdent))
+      if sourceIsProp then
+        elabCommand (← `(
+          @[manifest_entry, world_claim] theorem $n : type_of% $srcIdent := $srcIdent))
+      else
+        elabCommand (← `(
+          @[manifest_entry, world_claim] noncomputable def $n := $srcIdent))
       logInfo m!"Restate {name}: ⬡ WorldClaim (from {sourceName})"
     else
-      elabCommand (← `(@[manifest_entry] noncomputable def $n := $srcIdent))
+      if sourceIsProp then
+        elabCommand (← `(
+          @[manifest_entry] theorem $n : type_of% $srcIdent := $srcIdent))
+      else
+        elabCommand (← `(
+          @[manifest_entry] noncomputable def $n := $srcIdent))
     if isWorldClaim then
       pure ()
     else if !hasSorry then
       logInfo m!"Restate {name}: ● ProvenTheorem (from {sourceName})"
     else
       let derivationName := sourceName.appendAfter "_derivation"
-      let hasDeriv := (env.find? derivationName).isSome
-      let hasTests := (getTestResults env sourceName).isSome
+      let hasDeriv := (env.find? derivationName).isSome ||
+        sorryDeps.any (fun dep => (env.find? (dep.appendAfter "_derivation")).isSome)
+      let testResults? := (getTestResults env sourceName).orElse fun _ =>
+        sorryDeps.findSome? fun dep => getTestResults env dep
       if hasDeriv then
         logInfo m!"Restate {name}: ◕ DerivedConjecture (from {sourceName})"
-      else if hasTests then
-        let results := (getTestResults env sourceName).get!
-        logInfo m!"Restate {name}: ◐ TestedConjecture, {results.passed}/{results.total} tests (from {sourceName})"
-      else if hasManifestAxiomAttr env sourceName then
+      else if let some results := testResults? then
+        if results.passed < results.total then
+          logInfo m!"Restate {name}: ✗ FailingConjecture, {results.passed}/{results.total} tests (from {sourceName})"
+        else
+          logInfo m!"Restate {name}: ◐ TestedConjecture, {results.passed}/{results.total} tests (from {sourceName})"
+      else if hasManifestAxiomAttr env sourceName ||
+          (!sorryDeps.isEmpty && sorryDeps.all (fun dep => hasManifestAxiomAttr env dep)) then
         logInfo m!"Restate {name}: ◆ ManifestAxiom (from {sourceName})"
       else
         logInfo m!"Restate {name}: ○ UnprovenConjecture (from {sourceName})"
@@ -759,7 +788,7 @@ elab doc?:(docComment)? "Restate " n:ident : command => do
     -- Multiple matches: prefer the one that's a ProvenTheorem (no sorry)
     let proven := candidates.filter fun c =>
       match env.find? c with
-      | some info => !info.getUsedConstantsAsSet.contains ``sorryAx
+      | some info => !LeanManifests.constantInfoReachesSorryAx env info
       | none => false
     if proven.size == 1 then
       restateImpl n proven[0]!
@@ -800,9 +829,12 @@ where
       | some info => info.getUsedConstantsAsSet.toList.foldl go visited
 
 -- Check that all IO-bearing constants reachable from `root` are in `allowed`.
--- If the list is complete, emits `theorem <root>_io_surface_complete : True`
--- as a proof artifact. If the list is INCOMPLETE, throws an error naming
--- the unexpected constants — the build FAILS until the list is fixed.
+-- If the list is complete, emits an untagged
+-- `theorem <root>_io_surface_complete : True` as an audit artifact. The
+-- proposition itself carries no semantic content; the useful check is the
+-- elaborator failure when the list is incomplete. If the list is INCOMPLETE,
+-- this command throws an error naming the unexpected constants, and the build
+-- fails until the list is fixed.
 --
 -- Usage:
 --   PureExcept main allows L3m.Runtime.callLlm IO.Process.output IO.FS.readFile
@@ -828,9 +860,9 @@ elab "PureExcept " root:ident " allows " allowed:ident* : command => do
            (typeStr.splitOn "BaseIO").length > 1 then
           ioLeaks := ioLeaks.push c
     if ioLeaks.isEmpty then
-      -- Emit a theorem as proof artifact: <root>_io_surface_complete
+      -- Emit an untagged theorem as an audit artifact: <root>_io_surface_complete.
       let thmName := Lean.mkIdent (rootName.appendAfter "_io_surface_complete")
-      elabCommand (← `(@[manifest_entry] theorem $thmName : True := trivial))
+      elabCommand (← `(theorem $thmName : True := trivial))
       logInfo m!"PureExcept {rootName}: ✓ complete ({reachable.size} reachable, all pure or in allow-list)"
     else
       throwError s!"PureExcept {rootName}: {ioLeaks.size} unexpected IO constants reachable. Add to the allow-list:\n  {ioLeaks.toList}"
@@ -867,7 +899,7 @@ elab "AxiomsAllowed " root:ident " allows " allowed:ident* : command => do
           if rootName != ``Classical.choice && rootName != ``propext && rootName != ``Quot.sound then
             axioms := axioms.push rootName
       | _ =>
-        if rootInfo.getUsedConstantsAsSet.contains ``sorryAx && hasManifestEntryAttr env rootName then
+        if LeanManifests.constantInfoReachesSorryAx env rootInfo && hasManifestEntryAttr env rootName then
           if !allowedSet.contains rootName then
             axioms := axioms.push rootName
     for c in reachable do
@@ -883,13 +915,13 @@ elab "AxiomsAllowed " root:ident " allows " allowed:ident* : command => do
         axioms := axioms.push c
       | some info =>
         -- Also catch theorems that transitively use sorryAx
-        if info.getUsedConstantsAsSet.contains ``sorryAx then
+        if LeanManifests.constantInfoReachesSorryAx env info then
           -- But only flag the ones marked @[manifest_entry] (our conjectures)
           if hasManifestEntryAttr env c then
             axioms := axioms.push c
     if axioms.isEmpty then
       let thmName := Lean.mkIdent (rootName.appendAfter "_axioms_complete")
-      elabCommand (← `(@[manifest_entry] theorem $thmName : True := trivial))
+      elabCommand (← `(theorem $thmName : True := trivial))
       logInfo m!"AxiomsAllowed {rootName}: ✓ complete (no unexpected axioms in {reachable.size} reachable constants)"
     else
       throwError s!"AxiomsAllowed {rootName}: {axioms.size} unexpected axioms reachable. Add to the allow-list:\n  {axioms.toList}"
@@ -897,16 +929,17 @@ elab "AxiomsAllowed " root:ident " allows " allowed:ident* : command => do
 
 
 -- ════════════════════════════════════════════════════════════
--- § FullyAttested: verify all sorry deps are ManifestAxioms
+-- § FullyAttested: verify no TODO-style sorry deps remain
 -- ════════════════════════════════════════════════════════════
 
 -- Check that every sorry-bearing dependency of `root` is tagged @[manifest_axiom].
--- If so, the derivation is "fully attested" — as proven as it can be.
+-- If so, the derivation is "fully attested" — no TODO-style sorries remain.
+-- WorldClaims are explicit hypotheses and do not appear as sorry-bearing deps.
 -- If any dep is an UnprovenConjecture (manifest_entry but NOT manifest_axiom),
 -- the build fails naming the TODOs.
 --
 -- Usage:
---   FullyAttested l3m_is_sandboxed
+--   FullyAttested core_sandbox_component_facts
 open Lean Elab Command in
 elab "FullyAttested " root:ident : command => do
   let rootName := root.getId
@@ -926,16 +959,16 @@ elab "FullyAttested " root:ident : command => do
       match env.find? c with
       | none => continue
       | some info =>
-        if info.getUsedConstantsAsSet.contains ``sorryAx then
+        if LeanManifests.constantInfoReachesSorryAx env info then
           if hasManifestEntryAttr env c then
             if !hasManifestAxiomAttr env c then
               todos := todos.push c
     if todos.isEmpty then
       let thmName := Lean.mkIdent (rootName.appendAfter "_fully_attested")
-      elabCommand (← `(@[manifest_entry] theorem $thmName : True := trivial))
-      logInfo m!"FullyAttested {rootName}: ✓ all sorry deps are ManifestAxioms — theorem is as proven as possible"
+      elabCommand (← `(theorem $thmName : True := trivial))
+      logInfo m!"FullyAttested {rootName}: ✓ no TODO-style sorry deps remain — WorldClaims are explicit hypotheses"
     else
-      throwError s!"FullyAttested {rootName}: {todos.size} UnprovenConjecture deps (TODOs) remain:\n  {todos.toList}\nConvert these to ManifestAxiom if they are permanent assumptions, or prove them."
+      throwError s!"FullyAttested {rootName}: {todos.size} UnprovenConjecture deps (TODOs) remain:\n  {todos.toList}\nProve them, or restate permanent assumptions as explicit WorldClaim hypotheses."
 
 -- ════════════════════════════════════════════════════════════
 -- § ConformanceFixture: matches a reference system on specific input

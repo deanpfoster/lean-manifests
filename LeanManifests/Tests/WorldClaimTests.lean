@@ -5,7 +5,7 @@ namespace LeanManifests.Tests.WorldClaimTests
 /-- Linux's realpath is honest about path containment.
     Falsifying observation: a directory layout where realpath
     returns a path containing ".." after symlink resolution. -/
-@[falsifies "OS-axiomatic"]
+@[falsifies "OS-trust-boundary"]
 WorldClaim RealpathHonest := ∀ (root p : System.FilePath),
   -- Toy claim: realpath result has a non-trivial property
   -- (concrete claim would reference a real `realpath` extern).
@@ -32,7 +32,7 @@ theorem usesRealpathHonest (h : RealpathHonest) :
 
 /-- The OS clock advances. Falsifying observation: a deliberately
     rigged BIOS that returns the same epoch for every IO call. -/
-@[falsifies "OS-axiomatic"]
+@[falsifies "OS-trust-boundary"]
 WorldClaim ClockAdvances := ∀ (s : String),
   s.length ≥ 0 ∧ String.length s = s.length
 

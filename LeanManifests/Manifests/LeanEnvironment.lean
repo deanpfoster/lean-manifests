@@ -3,36 +3,24 @@ import Lean
 
 /-! # Manifest for the Lean Environment API
 
-  The slice of Lean's 200K+ line codebase that our macros depend on.
-  These claims are TRUSTED — we treat them as axioms about Leo's code.
-  If any are wrong, our macro proofs would be unsound.
+  The slice of Lean's environment API that manifest tooling inspects.
+  This file keeps only claims we either prove directly or honestly leave as
+  trusted API assumptions.
 -/
 
 open Lean
 
 namespace LeanEnvironment
 
--- ════════════════════════════════════════════════════════════
--- § Vocabulary: how we model elaboration effects
--- ════════════════════════════════════════════════════════════
-
--- "env' is env after adding a theorem n : t := proof"
-def IsTheoremElaboration (env env' : Environment) (n : Name) (t proof : Expr) : Prop :=
-  match env'.find? n with
-  | some (.thmInfo val) => val.type = t
-  | _ => False
-
-/-- "env' is env after adding an axiom n : t" -/
-def IsAxiomElaboration (env env' : Environment) (n : Name) (t : Expr) : Prop :=
-  match env'.find? n with
-  | some (.axiomInfo val) => val.type = t
-  | _ => False
-
-/-- "ci was created from a proof that uses sorry somewhere" -/
+/-- "ci's immediate used-constant set mentions `sorryAx`." -/
 def UsesSorry (ci : ConstantInfo) : Prop :=
   ci.getUsedConstantsAsSet.contains ``sorryAx
 
-/-- "ci was created from a proof that does NOT use sorry" -/
+/-- "ci's immediate used-constant set does not mention `sorryAx`.
+
+This is a local predicate. Forwarding declarations can be locally sorry-free
+while depending on another declaration that is sorry-backed, so manifest tools
+must take a transitive dependency walk when classifying evidence. -/
 def SorryFree (ci : ConstantInfo) : Prop :=
   ¬ ci.getUsedConstantsAsSet.contains ``sorryAx
 
@@ -42,20 +30,47 @@ def DirectlySorry (ci : ConstantInfo) : Prop :=
   | some v => v.getUsedConstantsAsSet.contains ``sorryAx
   | none => False
 
+/-- `ci` has an immediate dependency that itself locally mentions `sorryAx`. -/
+def HasSorryBackedDependency (env : Environment) (ci : ConstantInfo) : Prop :=
+  ∃ dep, ci.getUsedConstantsAsSet.contains dep ∧
+    match env.find? dep with
+    | some depCi => UsesSorry depCi
+    | none => False
+
 -- ════════════════════════════════════════════════════════════
 -- § ConstantInfo: structure of declarations
 -- ════════════════════════════════════════════════════════════
 
-UnprovenConjecture ci_has_name :
+theorem ci_has_name_proof :
+    ∀ (ci : ConstantInfo), ci.name = ci.toConstantVal.name := by
+  intro ci
+  cases ci <;> rfl
+
+ProvenTheorem ci_has_name :
     ∀ (ci : ConstantInfo), ci.name = ci.toConstantVal.name
 
-UnprovenConjecture ci_has_type :
+theorem ci_has_type_proof :
+    ∀ (ci : ConstantInfo), ci.type = ci.toConstantVal.type := by
+  intro ci
+  cases ci <;> rfl
+
+ProvenTheorem ci_has_type :
     ∀ (ci : ConstantInfo), ci.type = ci.toConstantVal.type
 
-UnprovenConjecture thmInfo_is_theorem :
+theorem thmInfo_is_theorem_proof :
+    ∀ (val : TheoremVal), (ConstantInfo.thmInfo val).type = val.type := by
+  intro val
+  rfl
+
+ProvenTheorem thmInfo_is_theorem :
     ∀ (val : TheoremVal), (ConstantInfo.thmInfo val).type = val.type
 
-UnprovenConjecture axiomInfo_has_no_value :
+theorem axiomInfo_has_no_value_proof :
+    ∀ (val : AxiomVal), (ConstantInfo.axiomInfo val).value? = none := by
+  intro val
+  rfl
+
+ProvenTheorem axiomInfo_has_no_value :
     ∀ (val : AxiomVal), (ConstantInfo.axiomInfo val).value? = none
 
 -- ════════════════════════════════════════════════════════════
@@ -71,57 +86,61 @@ UnprovenConjecture find_none_means_absent :
     env.find? n = none → ¬ env.contains n
 
 -- ════════════════════════════════════════════════════════════
--- § Elaboration effects: what elabCommand does to the Environment
--- ════════════════════════════════════════════════════════════
-
--- Elaborating `theorem n : t := proof` creates a thmInfo with type t
-UnprovenConjecture elab_theorem_creates_thmInfo :
-    ∀ (env env' : Environment) (n : Name) (t proof : Expr),
-    IsTheoremElaboration env env' n t proof →
-    match env'.find? n with
-    | some (.thmInfo val) => val.type = t
-    | _ => False
-
--- Elaborating `axiom n : t` creates an axiomInfo with type t
-UnprovenConjecture elab_axiom_creates_axiomInfo :
-    ∀ (env env' : Environment) (n : Name) (t : Expr),
-    IsAxiomElaboration env env' n t →
-    match env'.find? n with
-    | some (.axiomInfo val) => val.type = t
-    | _ => False
-
--- Elaborating a declaration for n doesn't affect other names
-UnprovenConjecture elab_preserves_others :
-    ∀ (env env' : Environment) (n m : Name),
-    n ≠ m →
-    (IsTheoremElaboration env env' n sorry sorry ∨
-     IsAxiomElaboration env env' n sorry) →
-    env'.find? m = env.find? m
-
--- ════════════════════════════════════════════════════════════
 -- § Sorry detection: getUsedConstantsAsSet
 -- ════════════════════════════════════════════════════════════
 
--- A theorem whose proof is `by sorry` has sorryAx in used constants
+-- A theorem whose proof is `by sorry` has sorryAx in its immediate used constants.
 UnprovenConjecture sorry_proof_detected :
     ∀ (ci : ConstantInfo),
     DirectlySorry ci → UsesSorry ci
 
--- A theorem whose proof has NO sorry anywhere is sorry-free
-UnprovenConjecture real_proof_no_sorry :
+-- A theorem whose immediate used constants exclude sorryAx is locally sorry-free.
+theorem real_proof_no_sorry_proof :
+    ∀ (ci : ConstantInfo),
+    ¬ DirectlySorry ci →
+    (∀ (dep : Name), ci.getUsedConstantsAsSet.contains dep → dep ≠ ``sorryAx) →
+    SorryFree ci := by
+  intro ci _ hDeps hSorry
+  exact hDeps ``sorryAx hSorry rfl
+
+ProvenTheorem real_proof_no_sorry :
     ∀ (ci : ConstantInfo),
     ¬ DirectlySorry ci →
     (∀ (dep : Name), ci.getUsedConstantsAsSet.contains dep → dep ≠ ``sorryAx) →
     SorryFree ci
 
--- Sorry is transitive through dependencies
-UnprovenConjecture sorry_is_transitive :
+-- If A mentions B and B locally mentions sorryAx, A has a visible
+-- sorry-backed dependency. This does NOT say A's own used-constant set
+-- contains sorryAx; transitive classification is a separate graph walk.
+theorem sorry_dependency_is_visible_one_hop_proof :
     ∀ (env : Environment) (a b : Name),
     match env.find? a, env.find? b with
     | some ciA, some ciB =>
       ciA.getUsedConstantsAsSet.contains b →
       UsesSorry ciB →
-      UsesSorry ciA
+      HasSorryBackedDependency env ciA
+    | _, _ => True := by
+  intro env a b
+  unfold HasSorryBackedDependency UsesSorry
+  cases ha : env.find? a with
+  | none =>
+      simp
+  | some ciA =>
+      cases hb : env.find? b with
+      | none =>
+          simp
+      | some ciB =>
+          simp
+          intro hDep hSorry
+          exact ⟨b, hDep, by simpa [hb] using hSorry⟩
+
+ProvenTheorem sorry_dependency_is_visible_one_hop :
+    ∀ (env : Environment) (a b : Name),
+    match env.find? a, env.find? b with
+    | some ciA, some ciB =>
+      ciA.getUsedConstantsAsSet.contains b →
+      UsesSorry ciB →
+      HasSorryBackedDependency env ciA
     | _, _ => True
 
 -- ════════════════════════════════════════════════════════════
@@ -142,41 +161,24 @@ ProvenTheorem error_bind_is_error :
     ∀ {α β ε : Type} (e : ε) (f : α → Except ε β),
     (Except.error e) >>= f = Except.error e
 
--- The connection to CommandElabM: throwError produces Except.error,
--- so by error_bind_is_error, subsequent actions don't execute.
--- The env state is managed by StateRefT, which only commits on success.
-UnprovenConjecture throwError_preserves_env :
-    ∀ (envBefore envAfter : Environment),
-    -- If CommandElabM action resulted in error (threw)
-    -- then envAfter = envBefore (state not committed)
-    ∀ (n : Name), envBefore.find? n = envAfter.find? n
-
--- getEnv returns the environment reflecting all prior mutations
-UnprovenConjecture getEnv_reflects_mutations :
-    ∀ (env : Environment) (n : Name) (ci : ConstantInfo),
-    -- if elabCommand added ci under name n, then getEnv finds it
-    env.find? n = some ci →
-    env.find? n = some ci  -- tautology, but states: getEnv is faithful
-
 -- ════════════════════════════════════════════════════════════
 -- § THE FUNDAMENTAL INVARIANT
 -- ════════════════════════════════════════════════════════════
 
--- sorryAx presence in getUsedConstantsAsSet is a FAITHFUL indicator.
--- If ci.getUsedConstantsAsSet.contains ``sorryAx, then the proof
--- of ci (or something it transitively depends on) uses sorry.
--- If NOT, then the entire proof chain is sorry-free.
+-- sorryAx presence in getUsedConstantsAsSet is a local indicator.
+-- If ci.getUsedConstantsAsSet contains ``sorryAx, then ci is immediately
+-- sorry-backed. If it does not, ci may still forward to another theorem
+-- that is sorry-backed. Evidence classifiers therefore walk the dependency
+-- graph instead of trusting this one local set.
 
-UnprovenConjecture sorry_is_reliable_indicator :
-    ∀ (env : Environment) (n : Name),
-    match env.find? n with
-    | some ci =>
-      -- sorry in constants ↔ proof has unfinished obligations
-      UsesSorry ci ↔ (DirectlySorry ci ∨
-        ∃ dep, ci.getUsedConstantsAsSet.contains dep ∧
-          match env.find? dep with
-          | some depCi => UsesSorry depCi
-          | none => False)
-    | none => True
+theorem direct_sorry_indicator_is_local_proof :
+    ∀ (ci : ConstantInfo),
+    UsesSorry ci ↔ ci.getUsedConstantsAsSet.contains ``sorryAx := by
+  intro ci
+  rfl
+
+ProvenTheorem direct_sorry_indicator_is_local :
+    ∀ (ci : ConstantInfo),
+    UsesSorry ci ↔ ci.getUsedConstantsAsSet.contains ``sorryAx
 
 end LeanEnvironment

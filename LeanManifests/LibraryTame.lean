@@ -38,9 +38,9 @@ mv` between phases doesn't invalidate the audit. That's
 implementable but requires file IO at elaboration time (read
 sources, hash them) which Lean's elaboration doesn't have
 trivially. Phase 1 (this commit) ships the structural check and
-emits a name-only theorem (`<root>_library_tame`); Phase 2 can
-add hash-keying when an actual extracted library wants the
-git-mv-stable property.
+emits an untagged name-only theorem (`<root>_library_tame`);
+Phase 2 can add hash-keying when an actual extracted library
+wants the git-mv-stable property.
 
 ## Usage
 
@@ -184,7 +184,7 @@ elab "LibraryTame " root:ident " allows " allowed:ident* : command => do
       allViolations := allViolations ++ inspectConstant env allowedSet inScope c
     if allViolations.isEmpty then
       let thmName := Lean.mkIdent (rootName.appendAfter "_library_tame")
-      elabCommand (← `(@[manifest_entry] theorem $thmName : True := trivial))
+      elabCommand (← `(theorem $thmName : True := trivial))
       logInfo m!"LibraryTame {rootName}: ✓ {reachable.size} reachable constants, no violations in {parentNs}.*"
     else
       let lines := allViolations.map LibraryTameViolation.render
@@ -210,7 +210,7 @@ elab "LibraryTame " root:ident : command => do
       allViolations := allViolations ++ inspectConstant env .empty inScope c
     if allViolations.isEmpty then
       let thmName := Lean.mkIdent (rootName.appendAfter "_library_tame")
-      elabCommand (← `(@[manifest_entry] theorem $thmName : True := trivial))
+      elabCommand (← `(theorem $thmName : True := trivial))
       logInfo m!"LibraryTame {rootName}: ✓ {reachable.size} reachable constants, no violations in {parentNs}.*"
     else
       let lines := allViolations.map LibraryTameViolation.render
@@ -241,7 +241,7 @@ elab "LibraryTame " ns:ident " from " root:ident : command => do
       allViolations := allViolations ++ inspectConstant env .empty inScope c
     if allViolations.isEmpty then
       let thmName := Lean.mkIdent (nsName.appendAfter "_library_tame")
-      elabCommand (← `(@[manifest_entry] theorem $thmName : True := trivial))
+      elabCommand (← `(theorem $thmName : True := trivial))
       logInfo m!"LibraryTame {nsName} from {rootName}: ✓ {reachable.size} reachable constants, no violations in {nsName}.*"
     else
       let lines := allViolations.map LibraryTameViolation.render
@@ -265,7 +265,7 @@ elab "LibraryTame " ns:ident " from " root:ident " allows " allowed:ident* : com
       allViolations := allViolations ++ inspectConstant env allowedSet inScope c
     if allViolations.isEmpty then
       let thmName := Lean.mkIdent (nsName.appendAfter "_library_tame")
-      elabCommand (← `(@[manifest_entry] theorem $thmName : True := trivial))
+      elabCommand (← `(theorem $thmName : True := trivial))
       logInfo m!"LibraryTame {nsName} from {rootName}: ✓ {reachable.size} reachable constants, no violations in {nsName}.*"
     else
       let lines := allViolations.map LibraryTameViolation.render
